@@ -281,7 +281,8 @@ class SerialTransport:
 class TcpTransport(SerialTransport):
     """MSP over TCP, for Betaflight SITL (which serves UART1 on port 5761)."""
 
-    def __init__(self, addr, timeout=0.25):
+    # The 4.4.3 simulator takes 0.5 s to answer; real boards take milliseconds.
+    def __init__(self, addr, timeout=1.0):
         host, _, port = addr.rpartition(":")
         self.path = f"tcp:{addr}"
         self.timeout = timeout
