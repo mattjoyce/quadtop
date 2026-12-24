@@ -21,3 +21,4 @@ Outward-facing and claims the package name, so Matt does the submit.
 
 ## Narrative
 - 2026-12-24: Submitting 0.1.1 by pull request to `CardputerZero/packages`. Matt posts the device video; a maintainer merges first releases by hand. (by @claude)
+- 2026-12-24: PR https://github.com/CardputerZero/packages/pull/1931 now carries 0.1.2 and passes validation. Matt posted the device video. Waiting on a maintainer to merge; then check `registry.json` and install from the Store app. (by @claude)
