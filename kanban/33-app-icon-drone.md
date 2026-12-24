@@ -27,3 +27,4 @@ The launcher currently shows the generic terminal icon, because the rsync instal
 ## Narrative
 - 2026-12-12: Matt asked for an orange, black and blue top-down drone icon. Noticed during the card 10 run that the launcher shows the default terminal icon for QuadTop. (by @claude)
 - 2026-12-24: `packaging/make_icon.py` draws orange front and blue rear rotors on black at any size. Checked in the launcher carousel. `bin/install.sh` installs it too. (by @claude)
+- 2026-12-24: Redrawn at Matt's request for 0.1.2: orange ducts, yellow three-blade props and a yellow-to-orange dome with a camera at the front, on black. (by @claude)

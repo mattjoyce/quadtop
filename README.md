@@ -64,7 +64,7 @@ A fixture is one JSON file of raw MSP replies from one firmware. Commands the FC
 QuadTop needs Python 3, which the stock image has. To install the package, download the `.deb` from this repo's releases page and run:
 
 ```sh
-sudo apt install ./quadtop_0.1.1_all.deb
+sudo apt install ./quadtop_0.1.2_all.deb
 ```
 
 If QuadTop doesn't show up in the launcher, run `systemctl --user restart APPLaunch.service`.
