@@ -1,6 +1,6 @@
 ---
 id: 7
-status: todo
+status: doing
 priority: Normal
 blocked_by: [6]
 assignee: "@matt"
@@ -18,3 +18,6 @@ Outward-facing and claims the package name, so Matt does the submit.
 
 ## Acceptance criteria
 - quadtop installs from the on-device Store.
+
+## Narrative
+- 2026-12-24: Submitting 0.1.1 by pull request to `CardputerZero/packages`. Matt posts the device video; a maintainer merges first releases by hand. (by @claude)

@@ -20,3 +20,4 @@ tags: [quadtop, store]
 
 ## Narrative
 - 2026-12-24: Listing is in `packaging/store/`: `meta.json` and five 320x170 screenshots. The 256 px icon comes from `packaging/make_icon.py`. (by @claude)
+- 2026-12-24: Screenshots retaken from 0.1.1, one per page. (by @claude)
