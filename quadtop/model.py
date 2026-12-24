@@ -22,6 +22,7 @@ class Static:
     variant: str = ""          # "BTFL" etc; "" until asked
     api: tuple = None          # (major, minor) MSP API version
     craft: str = "?"
+    uid: str = ""              # MCU unique id, tells two quads apart; "" unknown
     firmware: str = "?"
     build: str = "?"
     board: dict = field(default_factory=dict)
@@ -68,6 +69,7 @@ class Fast:
 @dataclass(frozen=True)
 class Snapshot:
     connected: bool = False
+    conn: int = 0              # which connection this is; a new quad gets a new one
     port: str = ""
     error: str = ""
     static: Static = Static()
@@ -128,6 +130,8 @@ REPLUG = "unplug and replug the quad"  # fits after "lost 999s: "
 
 def download_message(info):
     """One line for the Logs page. The LAST rows above it hold the details."""
+    if not info.get("complete", True):
+        return "drive is missing logs; don't erase yet"
     if info.get("method") == "msc":
         return "copied off the drive (msc)"
     return ("already saved as " if info.get("already_saved") else "saved ") + info.get("file", "?")
@@ -164,7 +168,12 @@ class Poller(threading.Thread):
 
     def run(self):
         while not self.stop.is_set():
-            port = self.port or msp.find_port()
+            try:
+                port = self.port or msp.find_port()
+            except Exception as e:  # a surprise while probing must not end the thread
+                self._publish(connected=False, error=f"{type(e).__name__}: {e}"[:60])
+                self.stop.wait(1.0)
+                continue
             if not port:
                 self._publish(connected=False, error=REPLUG if self.replug else "no flight controller on USB")
                 self.stop.wait(1.0)
@@ -177,7 +186,10 @@ class Poller(threading.Thread):
             try:
                 t = self.transport_factory(port)
                 self.replug = False
-                self._publish(connected=True, port=port, error="")
+                # Drop the last quad's data: nothing may describe one quad while
+                # talking to another.
+                self._publish(connected=True, conn=self._conn, port=port, error="",
+                              static=Static(), slow=Slow(), fast=Fast())
                 self._load_static(t)
                 self._loop(t)
             except Reconnect as e:
@@ -233,6 +245,7 @@ class Poller(threading.Thread):
         st = Static(
             variant=variant,
             api=api,
+            uid=opt(t, msp.UID, bytes.hex, ""),
             craft=opt(t, msp.NAME, lambda b: b.decode(errors="replace") or "?", "?"),
             firmware=opt(t, msp.FC_VERSION, decode.fc_version, "?"),
             build=opt(t, msp.BUILD_INFO, decode.build_info, "?"),
@@ -255,21 +268,26 @@ class Poller(threading.Thread):
         """Query that older firmware may not support; DEFAULT when rejected."""
         try:
             return fn(t.request(cmd))
+        except msp.NoReply:
+            raise  # silence is a link problem, not a missing feature
         except msp.MspError:
             return {} if default is None else default
 
-    def start_job(self, kind):
+    def start_job(self, kind, conn=None):
         """Ask the poller to run a blackbox job on the quad connected now.
 
         Returns False, and queues nothing, when no quad is loaded or a job is
-        running. The request carries the connection it was made on; the
+        running, or when CONN (the connection the user was asked about) is no
+        longer the current one. The request carries the connection it was made on; the
         poller drops it if that connection has ended.
         """
         s = self.snapshot
         if not (s.connected and s.static.loaded_at) or s.job.state == "running":
             return False
+        if conn is not None and conn != s.conn:
+            return False
         self.cancel.clear()
-        self.pending = (kind, self._conn)
+        self.pending = (kind, s.conn)
         return True
 
     def _run_job(self, t, kind):
@@ -285,10 +303,15 @@ class Poller(threading.Thread):
         try:
             if kind == "download":
                 info = self._download(t, dl_progress)
-                self._publish(job=replace(self.snapshot.job, state="done", result=info,
-                                          message=download_message(info)),
+                info["quad"] = self.snapshot.static.uid
+                ok = info.get("complete", True)
+                self._publish(job=replace(self.snapshot.job, state="done" if ok else "failed",
+                                          result=info, message=download_message(info)),
                               last_download=info)
             else:
+                # From here on that download no longer covers what's on the flash.
+                last = {k: v for k, v in self.snapshot.last_download.items() if k != "flash_used"}
+                self._publish(last_download=last)
                 info = blackbox.erase(t, erase_progress, wait=self.stop.wait)
                 self._publish(job=replace(self.snapshot.job, state="done", result=info,
                                           message=f"erased in {info['seconds']:.0f}s"))
@@ -322,20 +345,21 @@ class Poller(threading.Thread):
                 self._closed = True  # so _run_job ends this connection afterwards
                 self._publish(job=replace(self.snapshot.job, message="waiting for drive"))
                 stuck = "; replug the quad"
+                dev = None
                 try:
                     dev = msc.find_block_device(before, wait=self.stop.wait)
-                except blackbox.BlackboxError as e:
-                    raise blackbox.BlackboxError(f"{e}{stuck}")
-                try:
                     mnt = msc.mount(dev, wait=self.stop.wait)
-                    info = msc.copy_logs(mnt, self.snapshot.static, progress)
-                    info["flash_used"] = used  # what NOT SAVED compares against
+                    info = msc.copy_logs(mnt, self.snapshot.static, progress,
+                                         used=used, cancel=self.cancel)
+                    if info["complete"]:
+                        info["flash_used"] = used  # what NOT SAVED compares against
                     info["replug"] = True
                     return info
-                except blackbox.BlackboxError as e:
+                except (blackbox.BlackboxError, OSError) as e:
                     raise blackbox.BlackboxError(f"{e}{stuck}")
                 finally:
-                    msc.eject(dev)   # unmount; Betaflight stays a drive until unplugged
+                    if dev:
+                        msc.eject(dev)   # unmount; Betaflight stays a drive until unplugged
         info = blackbox.download(t, self.snapshot.static, progress, self.cancel)
         info["method"] = "msp"
         return info

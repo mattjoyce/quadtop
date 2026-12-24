@@ -7,6 +7,7 @@ keys: 1-6 page   left/right or tab  cycle pages   up/down  scroll Info
 import argparse
 import curses
 import os
+import signal
 import sys
 import time
 from dataclasses import replace
@@ -68,18 +69,26 @@ def paint(scr, canvas):
 
 def ready_for_job(poller):
     s = poller.snapshot
-    return s.connected and s.static.loaded_at and s.job.state != "running"
+    return s.connected and s.static.loaded_at and s.slow.t and s.job.state != "running"
+
+
+def drop_stale_prompt(v, s):
+    """Cancel an erase or download prompt whose quad is no longer connected."""
+    if (v.confirm is None and not v.confirm_dl) or (s.connected and s.conn == v.conn):
+        return False
+    v.confirm, v.confirm_dl = None, False
+    return True
 
 
 def handle_key(k, v, poller):
     """Apply one key to the view. Returns False to quit."""
     n = len(ui.PAGES)
+    if drop_stale_prompt(v, poller.snapshot):
+        return True  # the key was meant for a quad that has gone
     if v.confirm_dl:
-        # Once per session: a download may reboot the FC into mass storage.
         v.confirm_dl = False
         if k in ("d", "D"):
-            v.dl_ok = True
-            poller.start_job("download")
+            poller.start_job("download", v.conn)
         return True
     if v.confirm is not None:
         # Erase confirmation: the user must type y, e, s. Anything else cancels.
@@ -88,7 +97,7 @@ def handle_key(k, v, poller):
             v.confirm += k.lower()
             if v.confirm == "yes":
                 v.confirm = None
-                poller.start_job("erase")
+                poller.start_job("erase", v.conn)
         else:
             v.confirm = None
         return True
@@ -115,12 +124,18 @@ def handle_key(k, v, poller):
     elif k in ("r", "R"):
         poller.reload.set()
     elif ui.PAGES[v.page] == "Logs" and k in ("d", "D"):
-        if v.dl_ok or not poller.use_msc:
-            poller.start_job("download")
-        elif ready_for_job(poller):
-            v.confirm_dl = True
+        # Always ask first: a download may reboot the FC into mass storage.
+        if ready_for_job(poller):
+            v.paused = False  # prompts show the live quad, never a frozen one
+            v.conn = poller.snapshot.conn
+            if poller.use_msc:
+                v.confirm_dl = True
+            else:
+                poller.start_job("download", v.conn)
     elif ui.PAGES[v.page] == "Logs" and k in ("e", "E"):
         if ready_for_job(poller):
+            v.paused = False
+            v.conn = poller.snapshot.conn
             v.confirm = ""
     elif ui.PAGES[v.page] == "Logs" and k in ("c", "C"):
         poller.cancel.set()
@@ -141,6 +156,7 @@ def run_curses(scr, poller):
         snap = frozen or poller.snapshot
         if not poller.is_alive():  # the supervisor should make this impossible; say so if not
             snap = replace(snap, connected=False, error="internal error: restart quadtop")
+        drop_stale_prompt(v, snap)
         rows, cols = scr.getmaxyx()
         paint(scr, ui.render(snap, v, rows, cols, frozen_at if frozen else None))
         try:
@@ -212,11 +228,17 @@ def main(argv=None):
         poller.stop.set()
         return 0
 
+    # Closed by the launcher or a hangup: leave through the cleanup below.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: sys.exit(0))
     setup_term()
     try:
         curses.wrapper(run_curses, poller)
     finally:
+        # Let a download remove its partial file and unmount the drive.
+        poller.cancel.set()
         poller.stop.set()
+        poller.join(3.0)
     return 0
 
 

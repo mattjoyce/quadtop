@@ -16,6 +16,7 @@ Powering the drive off with udisksctl only removes it from the bus, which
 then needs a replug too, so quadtop doesn't do it.
 """
 import glob
+import contextlib
 import hashlib
 import json
 import os
@@ -24,7 +25,7 @@ import subprocess
 import time
 
 from . import msp
-from .blackbox import BlackboxError, known_hashes, log_target, sidecar
+from .blackbox import BlackboxError, commit, disk_errors, find_saved, log_target, sidecar
 
 REBOOT_MSC_UTC = 3      # Betaflight rebootMode: MSC with UTC timestamps
 
@@ -177,61 +178,60 @@ def log_files(names):
     return singles or logs
 
 
-def copy_logs(mountpoint, static, progress=None, root=None, now=None):
+@disk_errors()
+def copy_logs(mountpoint, static, progress=None, root=None, now=None, used=None, cancel=None):
     """Copy every log file off the drive that isn't already saved.
 
-    A file whose SHA-256 is already in one of this quad's SHA256SUMS is
-    skipped, so downloading twice without erasing doesn't store it twice.
-    Returns a dict describing the result.
+    A file this quad already has an intact copy of is skipped, so downloading
+    twice without erasing doesn't store it twice. USED is how many bytes the
+    flash holds: if the per-flight files don't add up to it, the whole-flash
+    file is copied instead, and "complete" in the result says whether
+    everything was covered. Returns a dict describing the result.
     """
-    files = log_files(os.listdir(mountpoint))
+    def size(names):
+        return sum(os.path.getsize(os.path.join(mountpoint, n)) for n in names)
+    names = os.listdir(mountpoint)
+    files = log_files(names)
     if not files:
         raise BlackboxError("drive has no log files")
+    if used and size(files) < used:
+        files = [n for n in names if n.lower() == "btfl_all.bbl"] or files
     now = now or time.localtime()
     folder, stem = log_target(static, now, root)
     os.makedirs(folder, exist_ok=True)
-    known = known_hashes(static, root)
-    total = sum(os.path.getsize(os.path.join(mountpoint, f)) for f in files)
+    total = size(files)
     done, saved, skipped = 0, [], 0
     t0 = time.monotonic()
     for f in files:
-        src = os.path.join(mountpoint, f)
         name = f"{stem}_{f}"
         dst = os.path.join(folder, name)
         sha = hashlib.sha256()
         try:
-            with open(src, "rb") as fi, open(dst + ".part", "wb") as fo:
-                while True:
-                    buf = fi.read(65536)
-                    if not buf:
-                        break
+            with open(os.path.join(mountpoint, f), "rb") as fi, open(dst + ".part", "wb") as fo:
+                while buf := fi.read(65536):
+                    if cancel is not None and cancel.is_set():
+                        raise BlackboxError("download cancelled")
                     fo.write(buf)
                     sha.update(buf)
                     done += len(buf)
                     if progress:
                         progress(done, total)
-        except BaseException:
-            try:
-                os.remove(dst + ".part")
-            except OSError:
-                pass
-            raise
-        if sha.hexdigest() in known:
-            os.remove(dst + ".part")
-            skipped += 1
-            continue
-        os.replace(dst + ".part", dst)
-        # Record each file as it lands, so a copy cut short still dedups next time.
-        with open(os.path.join(folder, "SHA256SUMS"), "a") as fs:
-            fs.write(f"{sha.hexdigest()}  {name}\n")
-        known.add(sha.hexdigest())
+                if find_saved(static, sha.hexdigest(), root):
+                    skipped += 1
+                    continue
+                # Recorded as it lands, so a copy cut short still dedups next time.
+                commit(fo, dst, sha.hexdigest())
+        finally:
+            with contextlib.suppress(OSError):
+                os.remove(dst + ".part")  # gone already if it was committed
         saved.append({"file": name, "bytes": os.path.getsize(dst), "sha256": sha.hexdigest()})
     n = len(saved)
     label = f"{n} new log file{'s' if n != 1 else ''}" + (f", {skipped} already saved" if skipped else "")
     info = sidecar(static, now, method="msc", files=saved, file=label, skipped=skipped,
                    bytes=sum(s["bytes"] for s in saved),
                    flights=sum(1 for s in saved if s["file"].upper().endswith((".BFL", ".BBL"))),
-                   seconds=round(time.monotonic() - t0, 2), folder=folder)
+                   seconds=round(time.monotonic() - t0, 2), folder=folder,
+                   complete=not used or done >= used)
     if saved:
         with open(os.path.join(folder, f"{stem}.json"), "w") as fj:
             json.dump(info, fj, indent=1)

@@ -14,6 +14,12 @@ if [ ! -d "$apps" ]; then
     exit 1
 fi
 
+# The .deb owns the same files; mixing the two breaks whichever goes second.
+if dpkg -S "$entry" >/dev/null 2>&1; then
+    echo "QuadTop is installed from its .deb. Remove that first: sudo apt remove quadtop" >&2
+    exit 1
+fi
+
 if [ "${1:-}" = "--remove" ]; then
     sudo rm -f "$entry" "$images/quadtop.png"
     echo "removed $entry"

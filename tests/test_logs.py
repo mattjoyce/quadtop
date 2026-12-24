@@ -97,14 +97,17 @@ class Logs(unittest.TestCase):
         s = p.snapshot
         used = s.slow.flash["used"]
         v = ui.View(page=ui.PAGES.index("Logs"), confirm="")
-        for last, warns in (({}, True), ({"flash_used": used, "bytes": 1}, False),
-                            ({"flash_used": used - 1}, True)):
+        for last, warns in (({}, True), ({"flash_used": used, "quad": s.static.uid}, False),
+                            ({"flash_used": used - 1, "quad": s.static.uid}, True)):
             text = ui.render(replace(s, last_download=last), v, now=s.slow.t).text()
             self.assertEqual("NOT SAVED" in text, warns, last)
 
 
     def test_msc_download_asks_for_a_replug_that_fits(self):
         """After MSC the quad stays a drive: every page says replug, in 45 columns."""
+        for i in (1, 2):  # together, as much as the fake flash holds
+            with open(os.path.join(self.mnt, f"LOG0000{i}.BFL"), "wb") as f:
+                f.write(bytes([i]) * 160000)
         p = model.Poller(transport_factory=FakeTransport, use_msc=True)
         p.daemon = True
         with mock.patch.object(model.msp, "find_port", lambda: None if p.replug else "fake"), \

@@ -2,13 +2,21 @@
 
 A btop-style monitor for a Betaflight quad plugged into the Cardputer Zero's USB port. It only reads from the quad, apart from two blackbox actions you confirm first: erasing the flash and rebooting into USB mass storage. It runs from the launcher as **QuadTop** and fits the launcher terminal (45x10). Design: [`docs/design.md`](docs/design.md).
 
+| | |
+|---|---|
+| ![Overview](packaging/store/screenshots/screenshot-0.png) | ![Sticks](packaging/store/screenshots/screenshot-1.png) |
+| ![Motion](packaging/store/screenshots/screenshot-2.png) | ![Trends](packaging/store/screenshots/screenshot-3.png) |
+| ![Info](packaging/store/screenshots/screenshot-4.png) | ![Logs](packaging/store/screenshots/screenshot-5.png) |
+
+An Air75 II on USB power, with no battery and the radio off.
+
 ## Pages
 
 | Key | Page | Answers |
 |---|---|---|
 | `1` | Overview | Can I fly? Battery, RSSI, mode, arm switch distance from its range, sticks, loop and CPU, attitude, motors |
 | `2` | Sticks | Is the radio doing what I think? Sticks plus AUX1-4, with the modes each AUX range triggers lit when active |
-| `3` | Motion | Is it healthy on the bench? Roll and pitch bars, heading, motors, gyro and a gyro-noise sparkline |
+| `3` | Motion | Is it healthy on the bench? Roll and pitch bars, heading, motors, gyro and a gyro-motion sparkline |
 | `4` | Trends | What has been happening? VBAT, RSSI, amps, noise, loop and CPU on one time axis |
 | `5` | Info | What is this quad? Firmware, build, board, MCU, gyro, PIDs and aux ranges. Scrolls with `j`/`k` or the arrows |
 | `6` | Logs | Blackbox flash use, download and erase |
@@ -24,9 +32,10 @@ Other keys:
 
 ## Blackbox logs (page 6)
 
-- `d` downloads the logs. Betaflight recommends USB mass storage, so quadtop first reboots the FC into mass-storage mode, mounts the drive (or uses an automounter's mount), copies each `LOGnnnnn.BFL` it hasn't saved before and unmounts it. Betaflight stays a USB drive until the quad is unplugged, so **unplug and replug the quad afterwards**; quadtop reconnects by itself. If mass storage isn't available it falls back to reading the flash over MSP into one `.bbl`, which needs no replug. `--no-msc` forces the MSP path, and `c` cancels an MSP download.
+- `d` downloads the logs. Betaflight recommends USB mass storage, so quadtop first reboots the FC into mass-storage mode, mounts the drive (or uses an automounter's mount), copies each flight's `btfl_nnn.bbl` it hasn't saved before and unmounts it. Betaflight stays a USB drive until the quad is unplugged, so **unplug and replug the quad afterwards**; quadtop reconnects by itself. If mass storage isn't available it falls back to reading the flash over MSP into one `.bbl`, which needs no replug. `--no-msc` forces the MSP path, and `c` cancels an MSP download.
 - Files go to `$QUADTOP_LOG_DIR`, defaulting to `~/blackbox`, as `<craft>/<YYYY-MM-DD>/`, with a `SHA256SUMS` line per file and a JSON sidecar recording the firmware, build, board, gyro and PIDs. Blackbox Explorer opens the `.bbl` and `.BFL` files directly.
-- `e` erases the whole flash. You then type `yes` letter by letter, and any other key cancels. The prompt says `NOT SAVED` when the flash holds more than the last download. quadtop refuses to erase while armed, because Betaflight itself doesn't check.
+- Only onboard flash is supported. Quads that log to an SD card can't download or erase from here.
+- `e` erases the whole flash. You then type `yes` letter by letter, and any other key cancels. The prompt says `NOT SAVED` unless this session downloaded everything now on this quad's flash. quadtop refuses to erase while armed, because Betaflight itself doesn't check.
 
 ## Safety
 
@@ -34,7 +43,7 @@ Other keys:
 - `DATAFLASH_ERASE`, with no payload.
 - `REBOOT`, in mass-storage modes 2 and 3 only. Firmware reboot, bootloader and DFU are refused.
 
-Both live in `quadtop/msp.py` and nowhere else, and a test checks that. Before either is sent, quadtop asks the flight controller directly whether it's Betaflight at a verified MSP API (4.4 or later) and whether it's disarmed right now, and refuses otherwise. It doesn't trust the last screen update, which can be stale or from a different quad. A request is tied to the connection it was made on, so unplugging and plugging in another quad drops it. Everything else raises `NotAllowed` before a byte is written, so quadtop can't arm the quad, spin a motor, change settings or flash firmware. The first download of a session asks first, because it reboots the FC into a USB drive. It also takes an exclusive `flock` on the serial port, so a second copy can't interleave its requests.
+Both live in `quadtop/msp.py` and nowhere else, and a test checks that. Before either is sent, quadtop asks the flight controller directly whether it's Betaflight at a verified MSP API (4.4 or later) and whether it's disarmed right now, and refuses otherwise. It doesn't trust the last screen update, which can be stale or from a different quad. A request is tied to the connection it was made on, so unplugging and plugging in another quad drops it. Everything else raises `NotAllowed` before a byte is written, so quadtop can't arm the quad, spin a motor, change settings or flash firmware. A mass-storage download asks every time, because it reboots the FC into a USB drive. It also takes an exclusive `flock` on the serial port, so a second copy can't interleave its requests.
 
 ## Running
 
@@ -48,20 +57,22 @@ bin/quadtop --port tcp:127.0.0.1:5761   # talk to Betaflight SITL instead of USB
 python3 -m unittest discover tests
 ```
 
-A fixture is one JSON file of raw MSP replies from one firmware. Commands the FC rejected are recorded as `null`, and `--fake` rejects them the same way. Every fixture in `quadtop/fixtures/` is run through the tests, so a capture from a new board or firmware version becomes a test case with no code change. If quadtop misbehaves on your quad, a `--capture` file is the most useful thing to send with a bug report. It holds what the FC reports about itself (craft name, board, firmware, PIDs, mode ranges), and its `port` line can include the FC's USB serial number, so blank that if you would rather not share it.
+A fixture is one JSON file of raw MSP replies from one firmware. Commands the FC rejected are recorded as `null`, and `--fake` rejects them the same way. Every fixture in `quadtop/fixtures/` is run through the tests, so a capture from a new board or firmware version becomes a test case with no code change. If quadtop misbehaves on your quad, a `--capture` file is the most useful thing to send with a bug report. It holds what the FC reports about itself (craft name, board, firmware, PIDs, mode ranges).
 
 ## Installing on a Cardputer Zero
 
 QuadTop needs Python 3, which the stock image has. To install the package, download the `.deb` from this repo's releases page and run:
 
 ```sh
-sudo apt install ./quadtop_0.1.0_all.deb
+sudo apt install ./quadtop_0.1.1_all.deb
 ```
+
+If QuadTop doesn't show up in the launcher, run `systemctl --user restart APPLaunch.service`.
 
 `sudo apt remove quadtop` takes it out again. To run from a checkout instead:
 
 ```sh
-git clone https://github.com/mattjoyce/quadtop ~/quadtop-src      # or copy bin/ and quadtop/ over
+git clone https://github.com/mattjoyce/quadtop ~/quadtop-src      # or copy bin/, quadtop/ and packaging/ over
 cd ~/quadtop-src && bin/install.sh       # adds QuadTop to the launcher (asks for sudo)
 ```
 

@@ -6,6 +6,9 @@
 # No maintainer scripts: the launcher picks up new entries by itself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+umask 022
+# Same commit, same .deb: every timestamp comes from the commit.
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
 version=$(python3 -c 'import quadtop; print(quadtop.__version__)')
 maintainer=${QUADTOP_MAINTAINER:-"Matt Joyce <mattjoyce@users.noreply.github.com>"}
 # Stage in /tmp: a network or NTFS checkout may ignore chmod.
@@ -15,7 +18,8 @@ mkdir -p "$stage/DEBIAN" dist
 
 install -D -m 755 bin/quadtop "$stage/usr/bin/quadtop"
 mkdir -p "$stage/usr/share/quadtop"
-tar --exclude=__pycache__ -cf - quadtop | tar -xf - -C "$stage/usr/share/quadtop"
+# Tracked files only, so nothing stray in the checkout ships.
+git ls-files -z quadtop | tar --null -T - -cf - | tar -xf - -C "$stage/usr/share/quadtop"
 find "$stage/usr/share/quadtop" -type f -exec chmod 644 {} +
 mkdir -p "$stage/usr/share/APPLaunch/applications" "$stage/usr/share/APPLaunch/share/images"
 cat > "$stage/usr/share/APPLaunch/applications/quadtop.desktop" <<DESKTOP
@@ -52,6 +56,7 @@ Description: btop-style Betaflight monitor for the Cardputer Zero
  reboot into USB mass storage), each refused unless the FC is disarmed.
 CONTROL
 chmod 644 "$stage/DEBIAN/control"
+find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 out="dist/quadtop_${version}_all.deb"
 dpkg-deb --root-owner-group --build "$stage" "$out" >/dev/null
 echo "$out"

@@ -39,6 +39,7 @@ PID = 112
 BOXNAMES = 116
 BOXIDS = 119
 BATTERY_STATE = 130
+UID = 160
 STATUS_EX = 150
 RXFAIL_CONFIG = 77
 RX_CONFIG = 44
@@ -68,7 +69,7 @@ GYRO_SENSOR_ACTIVE = 0x300D
 READ_ONLY = frozenset({
     API_VERSION, FC_VARIANT, FC_VERSION, BOARD_INFO, BUILD_INFO, NAME,
     MODE_RANGES, STATUS, RAW_IMU, MOTOR, RC, ATTITUDE, ANALOG, PID,
-    BOXNAMES, BOXIDS, BATTERY_STATE, STATUS_EX, RXFAIL_CONFIG, RX_CONFIG,
+    BOXNAMES, BOXIDS, BATTERY_STATE, STATUS_EX, UID, RXFAIL_CONFIG, RX_CONFIG,
     DATAFLASH_SUMMARY, DATAFLASH_READ, BLACKBOX_CONFIG,
     GET_TEXT, SENSOR_CONFIG_ACTIVE, MCU_INFO, GYRO_SENSOR_ACTIVE,
 })
@@ -222,6 +223,10 @@ class SerialTransport:
             a[4] = a[5] = termios.B115200
             termios.tcsetattr(self.fd, termios.TCSANOW, a)
             termios.tcflush(self.fd, termios.TCIOFLUSH)
+        except termios.error as e:  # not an OSError, though a replug causes it
+            os.close(self.fd)
+            self.fd = None
+            raise OSError(*e.args)
         except BaseException:
             # A replug mid-open must not leak the fd: its flock would lock us out.
             os.close(self.fd)
@@ -243,13 +248,16 @@ class SerialTransport:
         if self.fd is None:
             raise OSError("transport closed")
         frame = _encode_write(cmd, payload) if _write else encode(cmd, payload)
+        deadline = time.monotonic() + (timeout or self.timeout)
         while frame:  # the fd is non-blocking, so a write can be short
-            select.select([], [self.fd], [], self.timeout)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise NoReply(f"port not accepting MSP {cmd}")
+            select.select([], [self.fd], [], left)
             try:
                 frame = frame[os.write(self.fd, frame):]
             except BlockingIOError:
                 continue
-        deadline = time.monotonic() + (timeout or self.timeout)
         while True:
             frame = self.parser.pop()
             while frame is not None:
@@ -399,13 +407,13 @@ def erase_flash(t):
 def reboot_to_msc(t, mode=3):
     """Reboot the FC into USB mass storage (3 = MSC with UTC timestamps).
 
-    Returns the FC's reply, or None when the serial port vanished before the
-    reply arrived. On real hardware the FC often reboots that fast, so None
+    Returns the FC's reply, or None when the serial port vanished or went
+    quiet before the reply arrived. On real hardware the FC often reboots that fast, so None
     means "probably rebooted, unconfirmed"; the caller then waits for the
     drive to appear.
     """
     write_preflight(t)
     try:
         return t.request(REBOOT, bytes([mode]), timeout=2.0, _write=True)
-    except OSError:
+    except (OSError, NoReply):
         return None

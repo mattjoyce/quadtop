@@ -23,7 +23,7 @@ class View:
     paused: bool = False
     confirm: str = None      # erase confirmation typed so far; None = not asking
     confirm_dl: bool = False  # asking whether a download may reboot the FC
-    dl_ok: bool = False      # the user agreed once this session
+    conn: int = 0            # the connection those two prompts are about
 
 
 class Canvas:
@@ -502,7 +502,10 @@ def page_logs(c, s, v, now):
         c.put(6, 0, job.message[:c.cols - 1], "ok" if job.state == "done" else "bad")
     if v.confirm is not None:
         # Saved means: the last download covered every byte the flash holds now.
-        warn = "" if last and last.get("flash_used") == (fl or {}).get("used") else " NOT SAVED"
+        # and came from this very quad. An unknown quad never counts as saved.
+        saved = (last.get("flash_used") == (fl or {}).get("used")
+                 and last.get("quad") and last["quad"] == s.static.uid)
+        warn = "" if saved else " NOT SAVED"
         craft = s.static.craft if s.static.craft not in ("", "?") else s.static.board.get("board_name", "FC")
         c.put(7, 0, f"ERASE {craft} {mib((fl or {}).get('used'))}MiB?{warn}"[:c.cols - 1], "bad")
         c.put(8, 0, f"type yes: {v.confirm}_   other key cancels"[:c.cols - 1], "bad")

@@ -12,6 +12,7 @@ msc.py; both frames are built only in msp.py.
 
 Logs go to $QUADTOP_LOG_DIR, else ~/blackbox, as <craft>/<YYYY-MM-DD>/.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -68,32 +69,69 @@ def sidecar(static, now, **extra):
     return out
 
 
-def known_hashes(static, root=None):
-    """SHA-256 of every log already saved for this quad, from SHA256SUMS."""
-    out = set()
-    base = os.path.join(root or log_root(), craft_slug(static))
-    for dirpath, _, files in os.walk(base):
-        if "SHA256SUMS" in files:
-            with open(os.path.join(dirpath, "SHA256SUMS")) as f:
-                out.update(line.split()[0] for line in f if line.strip())
-    return out
+@contextlib.contextmanager
+def disk_errors():
+    """Report a full or unwritable disk as itself, not as a lost link."""
+    try:
+        yield
+    except OSError as e:
+        raise BlackboxError(f"can't save: {e.strerror or e}")
+
+
+def file_sha256(path):
+    sha = hashlib.sha256()
+    with open(path, "rb") as f:
+        while buf := f.read(65536):
+            sha.update(buf)
+    return sha.hexdigest()
 
 
 def find_saved(static, digest, root=None):
-    """Path of a log already saved for this quad with this SHA-256, or None."""
+    """Path of a log already saved for this quad with this SHA-256, or None.
+
+    The file itself must still match: SHA256SUMS alone doesn't prove that a
+    copy survives, and the user may erase the flash on the strength of it.
+    """
     base = os.path.join(root or log_root(), craft_slug(static))
     for dirpath, _, files in os.walk(base):
         if "SHA256SUMS" in files:
             with open(os.path.join(dirpath, "SHA256SUMS")) as f:
                 for line in f:
-                    parts = line.split()
-                    if len(parts) == 2 and parts[0] == digest:
-                        return os.path.join(dirpath, parts[1])
+                    parts = line.split(maxsplit=1)
+                    if len(parts) != 2 or parts[0] != digest:
+                        continue
+                    path = os.path.join(dirpath, parts[1].strip())
+                    if os.path.isfile(path) and file_sha256(path) == digest:
+                        return path
     return None
 
 
+def commit(f, path, digest):
+    """Finish the open .part file F as PATH and record its hash.
+
+    Synced to disk in that order, so a power cut can't leave a recorded hash
+    without its data.
+    """
+    f.flush()
+    os.fsync(f.fileno())
+    os.replace(f.name, path)
+    folder, name = os.path.split(path)
+    with open(os.path.join(folder, "SHA256SUMS"), "a") as sums:
+        sums.write(f"{digest}  {name}\n")
+        sums.flush()
+        os.fsync(sums.fileno())
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def summary(t):
-    return decode.dataflash_summary(t.request(msp.DATAFLASH_SUMMARY))
+    reply = t.request(msp.DATAFLASH_SUMMARY)
+    if len(reply) < 13:  # a missing "used" would read as an empty flash
+        raise msp.MspError("short flash summary")
+    return decode.dataflash_summary(reply)
 
 
 def download(t, static, progress=None, cancel=None, root=None, now=None):
@@ -113,62 +151,57 @@ def download(t, static, progress=None, cancel=None, root=None, now=None):
 
     now = now or time.localtime()
     folder, stem = log_target(static, now, root)
-    os.makedirs(folder, exist_ok=True)
-    name = f"{stem}.bbl"
-    path = os.path.join(folder, name)
+    path = os.path.join(folder, f"{stem}.bbl")
     part = path + ".part"
-
     sha = hashlib.sha256()
     flights = 0
     tail = b""
     addr = 0
     t0 = time.monotonic()
+    with disk_errors():
+        os.makedirs(folder, exist_ok=True)
+        f = open(part, "wb")
     try:
-        with open(part, "wb") as f:
-            while addr < used:
-                if cancel is not None and cancel.is_set():
-                    raise BlackboxError("download cancelled")
-                want = min(CHUNK, used - addr)
-                reply = t.request(msp.DATAFLASH_READ, struct.pack("<IHB", addr, want, 0), timeout=2.0)
-                got_addr, data = decode.dataflash_read(reply)
-                if got_addr != addr:
-                    raise BlackboxError(f"FC answered address {got_addr}, asked {addr}")
-                if not data:
-                    raise BlackboxError(f"FC returned no data at {addr} of {used}")
-                data = data[:used - addr]
+        while addr < used:
+            if cancel is not None and cancel.is_set():
+                raise BlackboxError("download cancelled")
+            want = min(CHUNK, used - addr)
+            reply = t.request(msp.DATAFLASH_READ, struct.pack("<IHB", addr, want, 0), timeout=2.0)
+            got_addr, data = decode.dataflash_read(reply)
+            if got_addr != addr:
+                raise BlackboxError(f"FC answered address {got_addr}, asked {addr}")
+            if not data:
+                raise BlackboxError(f"FC returned no data at {addr} of {used}")
+            data = data[:used - addr]
+            with disk_errors():
                 f.write(data)
-                sha.update(data)
-                flights += (tail + data).count(LOG_MARKER)
-                tail = data[-(len(LOG_MARKER) - 1):]
-                addr += len(data)
-                if progress:
-                    progress(addr, used)
-        os.replace(part, path)
-    except BaseException:
-        try:
-            os.remove(part)
-        except OSError:
-            pass
-        raise
+            sha.update(data)
+            flights += (tail + data).count(LOG_MARKER)
+            tail = data[-(len(LOG_MARKER) - 1):]
+            addr += len(data)
+            if progress:
+                progress(addr, used)
+        secs = time.monotonic() - t0
+        digest = sha.hexdigest()
+        with disk_errors():
+            # Same flash contents as an intact earlier download: keep that one.
+            earlier = find_saved(static, digest, root)
+            if not earlier:
+                commit(f, path, digest)
+    finally:
+        with contextlib.suppress(OSError):
+            f.close()
+        with contextlib.suppress(OSError):
+            os.remove(part)  # gone already if it was committed
 
-    secs = time.monotonic() - t0
-    digest = sha.hexdigest()
-    earlier = find_saved(static, digest, root)
-    if earlier and os.path.exists(earlier):
-        # Same flash contents as a download already on disk: keep the first.
-        os.remove(path)
-        info = sidecar(static, now, file=os.path.basename(earlier), bytes=used, sha256=digest,
-                       flights=flights, seconds=round(secs, 2), flash_total=fs["total"],
-                       flash_used=used, already_saved=True)
-        info["path"] = earlier
-        return info
-    with open(os.path.join(folder, "SHA256SUMS"), "a") as f:
-        f.write(f"{digest}  {name}\n")
-    info = sidecar(static, now, file=name, bytes=used, sha256=digest, flights=flights,
-                   seconds=round(secs, 2), flash_total=fs["total"], flash_used=used)
-    with open(path[:-4] + ".json", "w") as f:
-        json.dump(info, f, indent=1)
-    info["path"] = path
+    info = sidecar(static, now, file=os.path.basename(earlier or path), bytes=used, sha256=digest,
+                   flights=flights, seconds=round(secs, 2), flash_total=fs["total"], flash_used=used)
+    if earlier:
+        info["already_saved"] = True
+    else:
+        with disk_errors(), open(path[:-4] + ".json", "w") as fj:
+            json.dump(info, fj, indent=1)
+    info["path"] = earlier or path
     return info
 
 

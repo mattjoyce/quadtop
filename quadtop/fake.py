@@ -66,6 +66,8 @@ class FakeTransport:
         if cmd == msp.DATAFLASH_ERASE:
             self.erase_started = time.monotonic()
             return b""
+        if cmd == msp.UID:
+            return bytes(range(12))
         if cmd == msp.REBOOT:
             raise msp.MspError("fake has no mass storage")
         if cmd == msp.BLACKBOX_CONFIG:

@@ -60,7 +60,7 @@ class Supervisor(unittest.TestCase):
         mnt = tempfile.mkdtemp()
         root = tempfile.mkdtemp()
         with open(os.path.join(mnt, "LOG00001.BFL"), "wb") as f:
-            f.write(b"H Product:Blackbox\n" + bytes(1000))
+            f.write(b"H Product:Blackbox\n" + bytes(400000))
         with mock.patch.object(msc, "available", return_value=True), \
                 mock.patch.object(msc, "find_block_device", return_value="/dev/fake1"), \
                 mock.patch.object(msc, "mount", return_value=mnt), \
