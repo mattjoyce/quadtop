@@ -2,6 +2,8 @@
 
 A btop-style monitor for a Betaflight quad plugged into the Cardputer Zero's USB port. It only reads from the quad, apart from two blackbox actions you confirm first: erasing the flash and rebooting into USB mass storage. It runs from the launcher as **QuadTop** and fits the launcher terminal (45x10). Design: [`docs/design.md`](docs/design.md).
 
+https://github.com/user-attachments/assets/c65dcfbe-961c-46af-91df-d56d306855a8
+
 | | |
 |---|---|
 | ![Overview](packaging/store/screenshots/screenshot-0.png) | ![Sticks](packaging/store/screenshots/screenshot-1.png) |
